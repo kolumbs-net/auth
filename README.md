@@ -97,6 +97,32 @@ AUTH_ADMIN_EMAILS=you@example.com cargo run --release --bin authd
 Register `http://localhost:9600/callback/google` as a redirect URI of the
 Google client. Then point an MCP client at a service that uses `auth::check`.
 
+## Deploy
+
+`.github/workflows/deploy.yml` deploys every push to `main` to a host service
+slot (`/opt/authd`, see infra-orchestrator): a self-hosted runner builds on the
+device (`deploy/build`) and switches `current` to the new release. The slot
+gives the service `AUTHD_PORT` and `STATE_DIRECTORY`; `deploy/start` listens
+on localhost, and Apache serves authd's own host name over https in front of
+it. The database and the signing key live in `$STATE_DIRECTORY`.
+
+Repository settings, written to the slot's `env` file and `services.json`
+(readable only by the service); the deploy stops if one is missing:
+
+| setting | kind | content |
+|---------|------|---------|
+| `AUTH_ISSUER` | variable | the public https URL, e.g. `https://auth.example.org` |
+| `AUTH_SERVICES_JSON` | variable | the services file, as in `services.example.json`, with public resource URLs |
+| `AUTH_GOOGLE_CLIENT_ID`, `AUTH_GOOGLE_CLIENT_SECRET` | secrets | the Google client (Web application), redirect URI `<issuer>/callback/google` |
+| `AUTH_ADMIN_EMAILS` | secret | bootstrap admins |
+
+Admin commands run on the host against the live database:
+
+```sh
+sudo -u authd /opt/authd/current/admin users
+sudo -u authd /opt/authd/current/admin grant friend@example.com voiceapi reader
+```
+
 ## Using auth::check in a service
 
 ```toml

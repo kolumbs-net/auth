@@ -1,0 +1,6 @@
+#!/bin/sh
+# Run authd in its service slot. It listens on localhost; Apache serves its own
+# host name over https in front of it.
+set -eu
+. "$(dirname "$(readlink -f "$0")")/env"
+exec "$release/authd"

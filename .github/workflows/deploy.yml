@@ -1,0 +1,88 @@
+# Deploy authd to its service slot on the web server (see infra-orchestrator).
+#
+# Only plain `run:` steps, and deploys only from main, never from pull
+# requests: this runs on the device itself.
+name: deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "deploy/**"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, pi-server-1]
+    env:
+      SLOT: /opt/authd
+      RELEASE: /opt/authd/releases/${{ github.sha }}-${{ github.run_id }}
+    steps:
+      - name: Check out
+        run: |
+          rm -rf src
+          git init --quiet src
+          git -C src fetch --quiet --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git -C src checkout --quiet FETCH_HEAD
+
+      - name: Build release
+        run: src/deploy/build "$RELEASE"
+
+      # Settings from the repository: the issuer and the services are variables,
+      # the provider client and the bootstrap admins are secrets. Readable by the
+      # service through the slot's setgid group, by nobody else.
+      - name: Write settings
+        env:
+          ISSUER: ${{ vars.AUTH_ISSUER }}
+          SERVICES: ${{ vars.AUTH_SERVICES_JSON }}
+          GOOGLE_CLIENT_ID: ${{ secrets.AUTH_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.AUTH_GOOGLE_CLIENT_SECRET }}
+          ADMIN_EMAILS: ${{ secrets.AUTH_ADMIN_EMAILS }}
+        run: |
+          for v in ISSUER SERVICES GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET; do
+            eval "test -n \"\$$v\"" || { echo "missing repository setting for $v (see README, Deploy)"; exit 1; }
+          done
+          case "$ISSUER$GOOGLE_CLIENT_ID$GOOGLE_CLIENT_SECRET$ADMIN_EMAILS" in
+            *"'"*) echo "settings must not contain a single quote"; exit 1 ;;
+          esac
+          umask 027
+          printf '%s\n' "$SERVICES" > "$SLOT/services.json.new"
+          python3 -c 'import json,sys; s=json.load(open(sys.argv[1]))["services"]; assert s and all(x["name"] and x["resource"] and x["roles"] for x in s)' "$SLOT/services.json.new" \
+            || { echo "AUTH_SERVICES_JSON is not a valid services file"; exit 1; }
+          printf "AUTH_ISSUER='%s'\nAUTH_GOOGLE_CLIENT_ID='%s'\nAUTH_GOOGLE_CLIENT_SECRET='%s'\nAUTH_ADMIN_EMAILS='%s'\n" \
+            "$ISSUER" "$GOOGLE_CLIENT_ID" "$GOOGLE_CLIENT_SECRET" "$ADMIN_EMAILS" > "$SLOT/env.new"
+          mv "$SLOT/services.json.new" "$SLOT/services.json"
+          mv "$SLOT/env.new" "$SLOT/env"
+
+      - name: Switch and restart
+        run: |
+          ln -sfn "$RELEASE" "$SLOT/current.new"
+          mv -T "$SLOT/current.new" "$SLOT/current"
+          sudo -n /usr/bin/systemctl restart authd
+
+      - name: Check it stays up and answers
+        run: |
+          sleep 10
+          systemctl is-active --quiet authd || { systemctl status authd --no-pager; exit 1; }
+          restarts=$(systemctl show --property NRestarts --value authd)
+          test "$restarts" = 0 || { echo "authd restarted $restarts times"; systemctl status authd --no-pager; exit 1; }
+          port=$(systemctl show --property Environment --value authd | tr ' ' '\n' | sed -n 's/^AUTHD_PORT=//p')
+          curl -fsS "http://127.0.0.1:$port/health" >/dev/null || { echo "authd does not answer /health"; exit 1; }
+
+      - name: Keep the last three releases
+        run: |
+          current=$(readlink -f "$SLOT/current")
+          ls -1dt "$SLOT"/releases/* | tail -n +4 | while read -r old; do
+            [ "$old" = "$current" ] || rm -rf "$old"
+          done
