@@ -232,11 +232,10 @@ pub fn resource_metadata_url(resource: &str) -> String {
 }
 
 /// The `WWW-Authenticate` value for a 401 answer, pointing at the metadata.
-pub fn www_authenticate(resource: &str, error: Option<&str>) -> String {
-    let mut v = format!(
-        "Bearer resource_metadata=\"{}\"",
-        resource_metadata_url(resource)
-    );
+/// `metadata_url` is usually [`resource_metadata_url`] of the resource; a
+/// service behind a path-prefixing proxy may serve it under its own prefix.
+pub fn www_authenticate(metadata_url: &str, error: Option<&str>) -> String {
+    let mut v = format!("Bearer resource_metadata=\"{metadata_url}\"");
     if let Some(e) = error {
         v.push_str(&format!(", error=\"{e}\""));
     }

@@ -48,6 +48,11 @@ authd ungrant friend@example.com voiceapi
 authd user remove friend@example.com
 ```
 
+Scripts and agents that cannot open a browser get a token from the host:
+`authd token <email> <service> [days]` prints an access token with the user's
+current role (default 30 days, at most 365). It cannot be revoked before it
+expires, so keep it short.
+
 Withdrawing access stops refresh at once; an access token already issued
 stays valid until it expires (up to an hour).
 
@@ -83,8 +88,9 @@ let claims = authcheck::bearer(auth_header)
     .ok_or(())
     .and_then(|t| verifier.verify(t, now).map_err(|_| ()));
 // no or bad token → 401 with
-//   WWW-Authenticate: authcheck::www_authenticate(resource, Some("invalid_token"))
-// and serve authcheck::resource_metadata(...) at authcheck::resource_metadata_url(resource)
+//   WWW-Authenticate: authcheck::www_authenticate(&metadata_url, Some("invalid_token"))
+// and serve authcheck::resource_metadata(...) at metadata_url, usually
+// authcheck::resource_metadata_url(resource)
 ```
 
 `cargo test` runs the whole sign-in flow in process with a fake provider, and

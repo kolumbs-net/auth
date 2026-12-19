@@ -30,6 +30,9 @@ usage:
   authd grant <email> <service> <role>  give a user a role on a service
   authd ungrant <email> <service>       withdraw it
   authd services                        list configured services and roles
+  authd token <email> <service> [days]  print a long-lived access token for a script or
+                                        agent (default 30 days, at most 365; cannot be
+                                        revoked before it expires)
 
 environment:
   AUTH_ISSUER         public base URL, e.g. https://auth.example.org (default http://localhost:9600)
@@ -118,6 +121,34 @@ fn admin(args: &[String]) -> Result<(), String> {
             store.grant(u.id, &s.name, role)?;
             println!("{} is {role} on {}", u.email, s.name);
         }
+        ["token", email, svc, rest @ ..] if rest.len() <= 1 => {
+            let days: i64 = match rest.first() {
+                Some(d) => d.parse().ok().filter(|d| (1..=365).contains(d)).ok_or("days: 1 to 365")?,
+                None => 30,
+            };
+            let s = service(svc)?;
+            let u = user(email)?;
+            let role = store
+                .role(u.id, &s.name)?
+                .ok_or_else(|| format!("{} has no access to {}; grant it first", u.email, s.name))?;
+            let signer = Signer::load_or_create(&PathBuf::from(var_or("AUTH_KEY_FILE", "./authd.key")))?;
+            let t = util::now();
+            println!(
+                "{}",
+                signer.sign(&serde_json::json!({
+                    "iss": issuer(),
+                    "sub": u.id.to_string(),
+                    "aud": s.resource,
+                    "exp": t + days * 86400,
+                    "iat": t,
+                    "jti": util::random_token(),
+                    "email": u.email,
+                    "role": role,
+                    "client_id": "authd-cli",
+                }))
+            );
+            eprintln!("{} as {role} on {}, valid {days} days", u.email, s.name);
+        }
         ["ungrant", email, svc] => {
             let s = service(svc)?;
             let u = user(email)?;
@@ -129,10 +160,14 @@ fn admin(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn serve() -> Result<(), String> {
-    let issuer = var_or("AUTH_ISSUER", "http://localhost:9600")
+fn issuer() -> String {
+    var_or("AUTH_ISSUER", "http://localhost:9600")
         .trim_end_matches('/')
-        .to_string();
+        .to_string()
+}
+
+fn serve() -> Result<(), String> {
+    let issuer = issuer();
     let addr = var_or("AUTH_ADDR", "127.0.0.1:9600");
     let services = load_services()?;
     let signer = Signer::load_or_create(&PathBuf::from(var_or("AUTH_KEY_FILE", "./authd.key")))?;
