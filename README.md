@@ -3,11 +3,29 @@
 A small OAuth 2.1 sign-in server for MCP connectors. People sign in with an
 outside identity provider (Google today; any OpenID Connect provider fits);
 who may use which service, in which role, is decided here. Services check the
-tokens offline with the `authcheck` crate.
+tokens offline with this crate's `check` module.
 
-- `authd/`: the server and its admin CLI.
-- `authcheck/`: a library for services: verify an access token, and answer
-  MCP clients with the metadata that points them here.
+One crate, `auth`:
+
+- the `authd` binary: the server and its admin CLI (feature `server`, on by
+  default);
+- `auth::check`: the library part for services: verify an access token, and
+  answer MCP clients with the metadata that points them here. A service turns
+  default features off, so it builds without the server's SQLite, HTTP server
+  and provider code.
+
+```
+src/lib.rs        modules; server ones behind the `server` feature
+src/check.rs      token check for services
+src/app.rs        OAuth endpoints: metadata, register, authorize, callback, token, revoke
+src/provider.rs   outside identity providers (Google)
+src/store.rs      SQLite: users, identities, grants, clients, codes, refresh tokens
+src/keys.rs       signing key and access tokens (EdDSA JWT)
+src/http.rs       requests and responses as values; tiny_http glue
+src/util.rs       randomness, hashing, PKCE, redirect URI rules
+src/main.rs       the authd binary: environment, admin CLI, server loop
+tests/flow.rs     the whole sign-in flow in process, with a fake provider
+```
 
 ## How a client signs in
 
@@ -73,25 +91,33 @@ stays valid until it expires (up to an hour).
 ```sh
 cp services.example.json services.json
 export AUTH_GOOGLE_CLIENT_ID=… AUTH_GOOGLE_CLIENT_SECRET=…
-AUTH_ADMIN_EMAILS=you@example.com cargo run -p authd
+AUTH_ADMIN_EMAILS=you@example.com cargo run --release --bin authd
 ```
 
 Register `http://localhost:9600/callback/google` as a redirect URI of the
-Google client. Then point an MCP client at a service that uses `authcheck`.
+Google client. Then point an MCP client at a service that uses `auth::check`.
 
-## Using authcheck in a service
+## Using auth::check in a service
+
+```toml
+[dependencies]
+auth = { git = "https://github.com/kolumbs-net/auth", rev = "…", default-features = false, features = ["fetch"] }
+```
 
 ```rust
-let verifier = authcheck::Verifier::fetching("https://auth.example.org", "https://example.org/svc/mcp");
+use auth::check;
+
+let verifier = check::Verifier::fetching("https://auth.example.org", "https://example.org/svc/mcp");
 // per request:
-let claims = authcheck::bearer(auth_header)
+let claims = check::bearer(auth_header)
     .ok_or(())
     .and_then(|t| verifier.verify(t, now).map_err(|_| ()));
 // no or bad token → 401 with
-//   WWW-Authenticate: authcheck::www_authenticate(&metadata_url, Some("invalid_token"))
-// and serve authcheck::resource_metadata(...) at metadata_url, usually
-// authcheck::resource_metadata_url(resource)
+//   WWW-Authenticate: check::www_authenticate(&metadata_url, Some("invalid_token"))
+// and serve check::resource_metadata(...) at metadata_url, usually
+// check::resource_metadata_url(resource)
 ```
 
-`cargo test` runs the whole sign-in flow in process with a fake provider, and
-checks the issued tokens with `authcheck`.
+`cargo test` runs the unit tests in each module and `tests/flow.rs`: the whole
+sign-in flow in process with a fake provider, its tokens checked with
+`auth::check`.

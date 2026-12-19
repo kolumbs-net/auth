@@ -92,7 +92,6 @@ impl Resp {
         self
     }
 
-    #[cfg(test)]
     pub fn get_header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
