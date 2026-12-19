@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::http::{Req, Resp};
 use crate::keys::Signer;
 use crate::provider::{Identity, Provider};
-use crate::store::{Client, Code, Pending, Refresh, Store, User};
+use crate::store::{Client, Code, Pending, Redeemed, Refresh, Store, User};
 use crate::util::{
     constant_eq, hash, html_escape, now, pkce_ok, random_token, redirect_allowed,
     redirect_matches, with_query,
@@ -280,11 +280,9 @@ impl App {
             return fail("invalid_target", "unknown resource");
         };
 
-        let browser = req
-            .cookie(BROWSER_COOKIE)
-            .filter(|c| c.len() >= 40)
-            .map(str::to_string)
-            .unwrap_or_else(random_token);
+        // Always a fresh value: a cookie planted by someone else (e.g. from a
+        // sibling subdomain) must not be able to tie their sign-in to this browser.
+        let browser = random_token();
         let pending = Pending {
             id: random_token(),
             browser: browser.clone(),
@@ -511,9 +509,17 @@ impl App {
         let Some(code) = form.get("code") else {
             return Resp::oauth_error(400, "invalid_request", "code is required");
         };
-        let stored = match self.store.redeem_code(&hash(code)) {
-            Ok((Some(c), _)) => c,
-            Ok((None, _)) => return bad("the code is unknown, used or expired"),
+        let family = random_token();
+        let stored = match self.store.redeem_code(&hash(code), &family) {
+            Ok(Redeemed::Valid(c)) => c,
+            Ok(Redeemed::Replayed(first)) => {
+                // Someone else may hold the code: end what its first use started.
+                if let Some(f) = first {
+                    let _ = self.store.revoke_family(&f);
+                }
+                return bad("the code was already used");
+            }
+            Ok(Redeemed::Invalid) => return bad("the code is unknown or expired"),
             Err(e) => return Resp::oauth_error(500, "server_error", &e),
         };
         if stored.client_id != client.id {
@@ -530,7 +536,7 @@ impl App {
             && norm(r) != norm(&stored.resource) {
                 return Resp::oauth_error(400, "invalid_target", "resource differs from the authorization request");
             }
-        self.issue(client, stored.user_id, &stored.resource, &random_token())
+        self.issue(client, stored.user_id, &stored.resource, &family)
     }
 
     fn grant_refresh(&self, client: &Client, form: &HashMap<String, String>) -> Resp {
