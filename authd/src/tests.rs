@@ -1,0 +1,373 @@
+//! The whole flow in process, with a fake identity provider: register,
+//! authorize, provider callback, token, refresh, and the token checked by
+//! authcheck as a service would.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+
+use crate::app::{App, Service};
+use crate::http::{Req, Resp, parse_query};
+use crate::keys::Signer;
+use crate::provider::{Identity, Provider};
+use crate::store::Store;
+use crate::util::hash;
+
+const ISSUER: &str = "https://auth.example";
+const RESOURCE: &str = "https://svc.example/mcp";
+const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+const REDIRECT: &str = "http://localhost:4321/callback";
+
+struct Fake {
+    /// Who signs in next.
+    who: Arc<Mutex<Identity>>,
+}
+
+impl Provider for Fake {
+    fn name(&self) -> &str {
+        "fake"
+    }
+    fn label(&self) -> &str {
+        "Sign in with Fake"
+    }
+    fn authorize_url(&self, redirect_uri: &str, state: &str, nonce: &str) -> String {
+        crate::util::with_query(
+            "https://idp.example/auth",
+            &[("redirect_uri", redirect_uri), ("state", state), ("nonce", nonce)],
+        )
+    }
+    fn exchange(&self, code: &str, _: &str, _: &str) -> Result<Identity, String> {
+        if code == "good" {
+            Ok(self.who.lock().unwrap().clone())
+        } else {
+            Err("bad code".into())
+        }
+    }
+}
+
+fn identity(sub: &str, email: &str) -> Identity {
+    Identity {
+        issuer: "https://idp.example".into(),
+        subject: sub.into(),
+        email: email.into(),
+    }
+}
+
+fn app(admins: &[&str]) -> App {
+    app_with(admins, Arc::new(Mutex::new(identity("1", "boss@example.com"))))
+}
+
+fn app_with(admins: &[&str], who: Arc<Mutex<Identity>>) -> App {
+    App {
+        issuer: ISSUER.into(),
+        store: Store::open_in_memory().unwrap(),
+        signer: Signer::generate(),
+        providers: vec![Box::new(Fake { who })],
+        services: vec![
+            Service {
+                name: "svc".into(),
+                resource: RESOURCE.into(),
+                roles: vec!["reader".into(), "admin".into()],
+                label: Some("The Service".into()),
+            },
+            Service {
+                name: "other".into(),
+                resource: "https://other.example/mcp".into(),
+                roles: vec!["reader".into()],
+                label: None,
+            },
+        ],
+        admin_emails: admins.iter().map(|s| s.to_string()).collect(),
+    }
+}
+
+fn get(app: &App, path_and_query: &str, cookie: Option<&str>) -> Resp {
+    let (path, q) = path_and_query.split_once('?').unwrap_or((path_and_query, ""));
+    let mut headers = HashMap::new();
+    if let Some(c) = cookie {
+        headers.insert("cookie".into(), c.into());
+    }
+    app.handle(&Req {
+        method: "GET".into(),
+        path: path.into(),
+        query: parse_query(q),
+        headers,
+        body: vec![],
+    })
+}
+
+fn post(app: &App, path: &str, content_type: &str, body: &str) -> Resp {
+    let mut headers = HashMap::new();
+    headers.insert("content-type".into(), content_type.into());
+    app.handle(&Req {
+        method: "POST".into(),
+        path: path.into(),
+        query: HashMap::new(),
+        headers,
+        body: body.as_bytes().to_vec(),
+    })
+}
+
+fn form(pairs: &[(&str, &str)]) -> String {
+    let mut s = form_urlencoded::Serializer::new(String::new());
+    for (k, v) in pairs {
+        s.append_pair(k, v);
+    }
+    s.finish()
+}
+
+fn body(r: &Resp) -> Value {
+    serde_json::from_slice(&r.body).unwrap_or(Value::Null)
+}
+
+fn location_params(r: &Resp) -> HashMap<String, String> {
+    let loc = r.get_header("location").expect("a redirect");
+    parse_query(loc.split_once('?').map(|x| x.1).unwrap_or(""))
+}
+
+fn register(app: &App) -> String {
+    let r = post(
+        app,
+        "/register",
+        "application/json",
+        &json!({"client_name": "Claude", "redirect_uris": [REDIRECT]}).to_string(),
+    );
+    assert_eq!(r.status, 201, "{}", String::from_utf8_lossy(&r.body));
+    body(&r)["client_id"].as_str().unwrap().to_string()
+}
+
+/// Runs authorize → login → callback; returns the client's redirect.
+fn sign_in(app: &App, client: &str, resource: &str) -> Resp {
+    let auth = get(
+        app,
+        &format!(
+            "/authorize?{}",
+            form(&[
+                ("response_type", "code"),
+                ("client_id", client),
+                ("redirect_uri", "http://localhost:5555/callback"),
+                ("code_challenge", &hash(VERIFIER)),
+                ("code_challenge_method", "S256"),
+                ("state", "s-1"),
+                ("resource", resource),
+            ])
+        ),
+        None,
+    );
+    assert_eq!(auth.status, 200, "{}", String::from_utf8_lossy(&auth.body));
+    let cookie = auth.get_header("set-cookie").unwrap().split(';').next().unwrap().to_string();
+    let html = String::from_utf8_lossy(&auth.body).to_string();
+    assert!(html.contains("Claude") && html.contains("The Service"));
+    let req_id = html.split("req=").nth(1).unwrap().split('"').next().unwrap().to_string();
+
+    let login = get(app, &format!("/login/fake?req={req_id}"), Some(&cookie));
+    assert_eq!(login.status, 302);
+    let to_idp = location_params(&login);
+    assert_eq!(to_idp["redirect_uri"], format!("{ISSUER}/callback/fake"));
+
+    get(
+        app,
+        &format!("/callback/fake?{}", form(&[("code", "good"), ("state", &to_idp["state"])])),
+        Some(&cookie),
+    )
+}
+
+fn exchange(app: &App, client: &str, code: &str) -> Resp {
+    post(
+        app,
+        "/token",
+        "application/x-www-form-urlencoded",
+        &form(&[
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("client_id", client),
+            ("redirect_uri", "http://localhost:5555/callback"),
+            ("code_verifier", VERIFIER),
+            ("resource", RESOURCE),
+        ]),
+    )
+}
+
+fn verifier(app: &App) -> authcheck::Verifier {
+    authcheck::Verifier::with_jwks(ISSUER, RESOURCE, &app.signer.jwks().to_string()).unwrap()
+}
+
+#[test]
+fn metadata_names_every_endpoint() {
+    let app = app(&[]);
+    let m = body(&get(&app, "/.well-known/oauth-authorization-server", None));
+    assert_eq!(m["issuer"], ISSUER);
+    assert_eq!(m["token_endpoint"], format!("{ISSUER}/token"));
+    assert_eq!(m["registration_endpoint"], format!("{ISSUER}/register"));
+    assert_eq!(m["code_challenge_methods_supported"], json!(["S256"]));
+}
+
+#[test]
+fn full_flow_for_a_bootstrap_admin() {
+    let app = app(&["boss@example.com"]);
+    let client = register(&app);
+    let back = sign_in(&app, &client, RESOURCE);
+    assert_eq!(back.status, 302);
+    let p = location_params(&back);
+    assert!(back.get_header("location").unwrap().starts_with("http://localhost:5555/callback?"));
+    assert_eq!(p["state"], "s-1");
+    assert_eq!(p["iss"], ISSUER);
+
+    let tok = exchange(&app, &client, &p["code"]);
+    assert_eq!(tok.status, 200, "{}", String::from_utf8_lossy(&tok.body));
+    let t = body(&tok);
+    let claims = verifier(&app).verify(t["access_token"].as_str().unwrap(), crate::util::now()).unwrap();
+    assert_eq!(claims.email, "boss@example.com");
+    assert_eq!(claims.role, "admin");
+    assert_eq!(claims.aud, RESOURCE);
+
+    // The code works once.
+    assert_eq!(exchange(&app, &client, &p["code"]).status, 400);
+
+    // Another service refuses the token.
+    let other = authcheck::Verifier::with_jwks(ISSUER, "https://other.example/mcp", &app.signer.jwks().to_string()).unwrap();
+    assert!(other.verify(t["access_token"].as_str().unwrap(), crate::util::now()).is_err());
+
+    // Refresh rotates; reusing the old one ends the line.
+    let refresh = |rt: &str| {
+        post(
+            &app,
+            "/token",
+            "application/x-www-form-urlencoded",
+            &form(&[("grant_type", "refresh_token"), ("refresh_token", rt), ("client_id", &client)]),
+        )
+    };
+    let first = t["refresh_token"].as_str().unwrap();
+    let r2 = refresh(first);
+    assert_eq!(r2.status, 200);
+    let second = body(&r2)["refresh_token"].as_str().unwrap().to_string();
+    assert_eq!(refresh(first).status, 400);
+    assert_eq!(refresh(&second).status, 400, "the family was revoked by the reuse");
+}
+
+#[test]
+fn strangers_and_ungranted_users_are_refused() {
+    let who = Arc::new(Mutex::new(identity("9", "stranger@example.com")));
+    let app = app_with(&[], who.clone());
+    let client = register(&app);
+    let r = sign_in(&app, &client, RESOURCE);
+    assert_eq!(r.status, 403);
+    assert!(app.store.user_by_email("stranger@example.com").unwrap().is_none());
+
+    // Known but without a grant for this service.
+    let u = app.store.add_user("friend@example.com").unwrap();
+    app.store.grant(u.id, "other", "reader").unwrap();
+    *who.lock().unwrap() = identity("7", "friend@example.com");
+    assert_eq!(sign_in(&app, &client, RESOURCE).status, 403);
+
+    app.store.grant(u.id, "svc", "reader").unwrap();
+    let back = sign_in(&app, &client, RESOURCE);
+    assert_eq!(back.status, 302);
+    let t = body(&exchange(&app, &client, &location_params(&back)["code"]));
+    let c = verifier(&app).verify(t["access_token"].as_str().unwrap(), crate::util::now()).unwrap();
+    assert_eq!(c.role, "reader");
+}
+
+#[test]
+fn wrong_pkce_and_wrong_client_fail() {
+    let app = app(&["boss@example.com"]);
+    let client = register(&app);
+    let intruder = register(&app);
+    let code = location_params(&sign_in(&app, &client, RESOURCE))["code"].clone();
+    assert_eq!(body(&exchange(&app, &intruder, &code))["error"], "invalid_grant");
+
+    let code = location_params(&sign_in(&app, &client, RESOURCE))["code"].clone();
+    let r = post(
+        &app,
+        "/token",
+        "application/x-www-form-urlencoded",
+        &form(&[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("client_id", &client),
+            ("code_verifier", "x".repeat(43).as_str()),
+        ]),
+    );
+    assert_eq!(body(&r)["error"], "invalid_grant");
+}
+
+#[test]
+fn authorize_rejects_bad_requests_safely() {
+    let app = app(&[]);
+    let client = register(&app);
+    // Unknown client and unregistered redirect: an error page, no redirect.
+    let r = get(&app, "/authorize?client_id=nope&response_type=code", None);
+    assert_eq!(r.status, 400);
+    assert!(r.get_header("location").is_none());
+    let r = get(
+        &app,
+        &format!("/authorize?{}", form(&[("client_id", &client), ("redirect_uri", "https://evil.example/cb")])),
+        None,
+    );
+    assert_eq!(r.status, 400);
+    assert!(r.get_header("location").is_none());
+    // Good client, missing PKCE: error back to the client.
+    let r = get(
+        &app,
+        &format!("/authorize?{}", form(&[("client_id", &client), ("response_type", "code"), ("redirect_uri", REDIRECT)])),
+        None,
+    );
+    assert_eq!(r.status, 302);
+    assert_eq!(location_params(&r)["error"], "invalid_request");
+}
+
+#[test]
+fn callback_needs_the_same_browser() {
+    let app = app(&["boss@example.com"]);
+    let client = register(&app);
+    let auth = get(
+        &app,
+        &format!(
+            "/authorize?{}",
+            form(&[
+                ("response_type", "code"),
+                ("client_id", &client),
+                ("redirect_uri", REDIRECT),
+                ("code_challenge", &hash(VERIFIER)),
+                ("code_challenge_method", "S256"),
+                ("resource", RESOURCE),
+            ])
+        ),
+        None,
+    );
+    let html = String::from_utf8_lossy(&auth.body).to_string();
+    let req_id = html.split("req=").nth(1).unwrap().split('"').next().unwrap().to_string();
+    let r = get(&app, &format!("/callback/fake?code=good&state={req_id}"), Some("authd_browser=someone-else-entirely-0123456789-abcdefghij"));
+    assert_eq!(r.status, 400);
+}
+
+#[test]
+fn registration_rules() {
+    let app = app(&[]);
+    let r = post(&app, "/register", "application/json", r#"{"redirect_uris":["http://evil.example/cb"]}"#);
+    assert_eq!(body(&r)["error"], "invalid_redirect_uri");
+    let r = post(&app, "/register", "application/json", r#"{"redirect_uris":[]}"#);
+    assert_eq!(r.status, 400);
+    let r = post(
+        &app,
+        "/register",
+        "application/json",
+        r#"{"redirect_uris":["https://claude.ai/api/mcp/auth_callback"],"token_endpoint_auth_method":"client_secret_post"}"#,
+    );
+    assert_eq!(r.status, 201);
+    let b = body(&r);
+    assert!(b["client_secret"].as_str().is_some());
+
+    // A confidential client must send its secret.
+    let id = b["client_id"].as_str().unwrap();
+    let t = post(&app, "/token", "application/x-www-form-urlencoded", &form(&[("grant_type", "refresh_token"), ("client_id", id), ("refresh_token", "x")]));
+    assert_eq!(t.status, 401);
+    let t = post(
+        &app,
+        "/token",
+        "application/x-www-form-urlencoded",
+        &form(&[("grant_type", "refresh_token"), ("client_id", id), ("client_secret", b["client_secret"].as_str().unwrap()), ("refresh_token", "x")]),
+    );
+    assert_eq!(body(&t)["error"], "invalid_grant");
+}

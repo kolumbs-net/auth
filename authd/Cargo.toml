@@ -1,0 +1,20 @@
+[package]
+name = "authd"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "A small OAuth 2.1 sign-in server for MCP connectors, with outside identity providers"
+
+[dependencies]
+base64 = "0.23.1"
+form_urlencoded = "1.2.3"
+ring = "0.17.14"
+rusqlite = { version = "0.40.1", features = ["bundled"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.150"
+tiny_http = "0.12"
+ureq = { version = "3", default-features = false, features = ["json", "rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+[dev-dependencies]
+authcheck = { path = "../authcheck", default-features = false }
