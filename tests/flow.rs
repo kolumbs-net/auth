@@ -223,9 +223,6 @@ fn full_flow_for_a_bootstrap_admin() {
     assert_eq!(claims.role, "admin");
     assert_eq!(claims.aud, RESOURCE);
 
-    // The code works once.
-    assert_eq!(exchange(&app, &client, &p["code"]).status, 400);
-
     // Another service refuses the token.
     let other = Verifier::with_jwks(ISSUER, "https://other.example/mcp", &app.signer.jwks().to_string()).unwrap();
     assert!(other.verify(t["access_token"].as_str().unwrap(), now()).is_err());
@@ -371,4 +368,65 @@ fn registration_rules() {
         &form(&[("grant_type", "refresh_token"), ("client_id", id), ("client_secret", b["client_secret"].as_str().unwrap()), ("refresh_token", "x")]),
     );
     assert_eq!(body(&t)["error"], "invalid_grant");
+}
+
+#[test]
+fn a_replayed_code_ends_what_its_first_use_started() {
+    let app = app(&["boss@example.com"]);
+    let client = register(&app);
+    let code = location_params(&sign_in(&app, &client, RESOURCE))["code"].clone();
+    let first = body(&exchange(&app, &client, &code));
+    let refresh_token = first["refresh_token"].as_str().unwrap().to_string();
+
+    let replay = exchange(&app, &client, &code);
+    assert_eq!(replay.status, 400);
+    assert_eq!(body(&replay)["error"], "invalid_grant");
+
+    let r = post(
+        &app,
+        "/token",
+        "application/x-www-form-urlencoded",
+        &form(&[("grant_type", "refresh_token"), ("refresh_token", &refresh_token), ("client_id", &client)]),
+    );
+    assert_eq!(r.status, 400, "the refresh token from the first use is revoked");
+}
+
+#[test]
+fn a_planted_browser_cookie_is_replaced() {
+    let app = app(&[]);
+    let client = register(&app);
+    let planted = "planted-by-someone-else-0123456789-abcdefghijklmnop";
+    let auth = get(
+        &app,
+        &format!(
+            "/authorize?{}",
+            form(&[
+                ("response_type", "code"),
+                ("client_id", &client),
+                ("redirect_uri", REDIRECT),
+                ("code_challenge", &hash(VERIFIER)),
+                ("code_challenge_method", "S256"),
+                ("resource", RESOURCE),
+            ])
+        ),
+        Some(&format!("authd_browser={planted}")),
+    );
+    assert_eq!(auth.status, 200);
+    let set = auth.get_header("set-cookie").unwrap();
+    assert!(!set.contains(planted), "{set}");
+
+    // With only the planted cookie, the sign-in cannot continue.
+    let html = String::from_utf8_lossy(&auth.body).to_string();
+    let req_id = html.split("req=").nth(1).unwrap().split('"').next().unwrap().to_string();
+    let r = get(&app, &format!("/login/fake?req={req_id}"), Some(&format!("authd_browser={planted}")));
+    assert_eq!(r.status, 400);
+}
+
+#[test]
+fn a_removed_users_id_is_never_reused() {
+    let store = Store::open_in_memory().unwrap();
+    let first = store.add_user("first@example.com").unwrap();
+    assert!(store.remove_user("first@example.com").unwrap());
+    let second = store.add_user("second@example.com").unwrap();
+    assert_ne!(first.id, second.id);
 }

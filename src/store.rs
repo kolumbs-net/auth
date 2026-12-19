@@ -9,8 +9,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::util::now;
 
 const SCHEMA: &str = "
+-- AUTOINCREMENT: a removed user's id (the tokens' `sub`) is never given to
+-- someone else, so a token that outlives its user cannot name a newcomer.
 CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     email TEXT NOT NULL UNIQUE,
     created INTEGER NOT NULL
 );
@@ -53,7 +55,8 @@ CREATE TABLE IF NOT EXISTS codes (
     resource TEXT NOT NULL,
     user_id INTEGER NOT NULL,
     expires INTEGER NOT NULL,
-    used INTEGER NOT NULL DEFAULT 0
+    used INTEGER NOT NULL DEFAULT 0,
+    family TEXT
 );
 CREATE TABLE IF NOT EXISTS refresh_tokens (
     hash TEXT PRIMARY KEY,
@@ -103,6 +106,17 @@ pub struct Code {
     pub user_id: i64,
 }
 
+/// The outcome of redeeming an authorization code.
+#[derive(Debug)]
+pub enum Redeemed {
+    Valid(Code),
+    /// A second attempt at a used code, with the refresh-token family the
+    /// first redemption started (RFC 9700 4.5: revoke what it produced).
+    Replayed(Option<String>),
+    /// Unknown or expired.
+    Invalid,
+}
+
 #[derive(Clone, Debug)]
 pub struct Refresh {
     pub family: String,
@@ -149,6 +163,15 @@ impl Store {
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")
             .map_err(e)?;
         conn.execute_batch(SCHEMA).map_err(e)?;
+        // Databases from before codes remembered their refresh-token family.
+        let has_family = conn
+            .prepare("SELECT 1 FROM pragma_table_info('codes') WHERE name = 'family'")
+            .and_then(|mut st| st.exists([]))
+            .map_err(e)?;
+        if !has_family {
+            conn.execute_batch("ALTER TABLE codes ADD COLUMN family TEXT")
+                .map_err(e)?;
+        }
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -371,13 +394,13 @@ impl Store {
         })
     }
 
-    /// Redeem a code once: the code if it is valid, and whether it was a
-    /// second attempt at an already used code.
-    pub fn redeem_code(&self, hash: &str) -> R<(Option<Code>, bool)> {
+    /// Redeem a code once. The refresh-token `family` the redemption may start
+    /// is recorded with the code, so a replay can end it.
+    pub fn redeem_code(&self, hash: &str, family: &str) -> R<Redeemed> {
         self.with(|c| {
             let row = c
                 .query_row(
-                    "SELECT client_id, redirect_uri, challenge, resource, user_id, expires, used
+                    "SELECT client_id, redirect_uri, challenge, resource, user_id, expires, used, family
                      FROM codes WHERE hash = ?1",
                     [hash],
                     |r| {
@@ -391,17 +414,21 @@ impl Store {
                             },
                             r.get::<_, i64>(5)?,
                             r.get::<_, i64>(6)? != 0,
+                            r.get::<_, Option<String>>(7)?,
                         ))
                     },
                 )
                 .optional()?;
             match row {
-                None => Ok((None, false)),
-                Some((_, _, true)) => Ok((None, true)),
-                Some((_, expires, false)) if expires < now() => Ok((None, false)),
-                Some((code, _, false)) => {
-                    c.execute("UPDATE codes SET used = 1 WHERE hash = ?1", [hash])?;
-                    Ok((Some(code), false))
+                None => Ok(Redeemed::Invalid),
+                Some((_, _, true, family)) => Ok(Redeemed::Replayed(family)),
+                Some((_, expires, false, _)) if expires < now() => Ok(Redeemed::Invalid),
+                Some((code, _, false, _)) => {
+                    c.execute(
+                        "UPDATE codes SET used = 1, family = ?2 WHERE hash = ?1",
+                        params![hash, family],
+                    )?;
+                    Ok(Redeemed::Valid(code))
                 }
             }
         })
