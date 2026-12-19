@@ -1,18 +1,19 @@
 //! The whole flow in process, with a fake identity provider: register,
 //! authorize, provider callback, token, refresh, and the token checked by
-//! authcheck as a service would.
+//! auth::check as a service would.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
-use crate::app::{App, Service};
-use crate::http::{Req, Resp, parse_query};
-use crate::keys::Signer;
-use crate::provider::{Identity, Provider};
-use crate::store::Store;
-use crate::util::hash;
+use auth::app::{App, Service};
+use auth::check::Verifier;
+use auth::http::{Req, Resp, parse_query};
+use auth::keys::Signer;
+use auth::provider::{Identity, Provider};
+use auth::store::Store;
+use auth::util::{hash, now, with_query};
 
 const ISSUER: &str = "https://auth.example";
 const RESOURCE: &str = "https://svc.example/mcp";
@@ -32,7 +33,7 @@ impl Provider for Fake {
         "Sign in with Fake"
     }
     fn authorize_url(&self, redirect_uri: &str, state: &str, nonce: &str) -> String {
-        crate::util::with_query(
+        with_query(
             "https://idp.example/auth",
             &[("redirect_uri", redirect_uri), ("state", state), ("nonce", nonce)],
         )
@@ -189,8 +190,8 @@ fn exchange(app: &App, client: &str, code: &str) -> Resp {
     )
 }
 
-fn verifier(app: &App) -> authcheck::Verifier {
-    authcheck::Verifier::with_jwks(ISSUER, RESOURCE, &app.signer.jwks().to_string()).unwrap()
+fn verifier(app: &App) -> Verifier {
+    Verifier::with_jwks(ISSUER, RESOURCE, &app.signer.jwks().to_string()).unwrap()
 }
 
 #[test]
@@ -217,7 +218,7 @@ fn full_flow_for_a_bootstrap_admin() {
     let tok = exchange(&app, &client, &p["code"]);
     assert_eq!(tok.status, 200, "{}", String::from_utf8_lossy(&tok.body));
     let t = body(&tok);
-    let claims = verifier(&app).verify(t["access_token"].as_str().unwrap(), crate::util::now()).unwrap();
+    let claims = verifier(&app).verify(t["access_token"].as_str().unwrap(), now()).unwrap();
     assert_eq!(claims.email, "boss@example.com");
     assert_eq!(claims.role, "admin");
     assert_eq!(claims.aud, RESOURCE);
@@ -226,8 +227,8 @@ fn full_flow_for_a_bootstrap_admin() {
     assert_eq!(exchange(&app, &client, &p["code"]).status, 400);
 
     // Another service refuses the token.
-    let other = authcheck::Verifier::with_jwks(ISSUER, "https://other.example/mcp", &app.signer.jwks().to_string()).unwrap();
-    assert!(other.verify(t["access_token"].as_str().unwrap(), crate::util::now()).is_err());
+    let other = Verifier::with_jwks(ISSUER, "https://other.example/mcp", &app.signer.jwks().to_string()).unwrap();
+    assert!(other.verify(t["access_token"].as_str().unwrap(), now()).is_err());
 
     // Refresh rotates; reusing the old one ends the line.
     let refresh = |rt: &str| {
@@ -265,7 +266,7 @@ fn strangers_and_ungranted_users_are_refused() {
     let back = sign_in(&app, &client, RESOURCE);
     assert_eq!(back.status, 302);
     let t = body(&exchange(&app, &client, &location_params(&back)["code"]));
-    let c = verifier(&app).verify(t["access_token"].as_str().unwrap(), crate::util::now()).unwrap();
+    let c = verifier(&app).verify(t["access_token"].as_str().unwrap(), now()).unwrap();
     assert_eq!(c.role, "reader");
 }
 

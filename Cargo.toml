@@ -1,10 +1,37 @@
-[workspace]
-members = ["authd", "authcheck"]
-resolver = "3"
-
-[workspace.package]
+[package]
+name = "auth"
+version = "0.1.0"
 edition = "2024"
 license = "BSD-3-Clause"
+description = "A small OAuth 2.1 sign-in server for MCP connectors, and the token check its services use"
+
+[features]
+default = ["server"]
+# The sign-in server (the authd binary). Services that only check tokens
+# turn default features off and take `fetch`.
+server = ["fetch", "dep:form_urlencoded", "dep:rusqlite", "dep:tiny_http"]
+# Load the issuer's keys over HTTPS (auth::check::Verifier::fetching).
+fetch = ["dep:ureq", "dep:rustls"]
+
+[dependencies]
+base64 = "0.23.1"
+ring = "0.17.14"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.150"
+form_urlencoded = { version = "1.2.3", optional = true }
+rusqlite = { version = "0.40.1", features = ["bundled"], optional = true }
+tiny_http = { version = "0.12", optional = true }
+ureq = { version = "3", optional = true, default-features = false, features = ["json", "rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
+
+[[bin]]
+name = "authd"
+path = "src/main.rs"
+required-features = ["server"]
+
+[[test]]
+name = "flow"
+required-features = ["server"]
 
 [profile.release]
 lto = true

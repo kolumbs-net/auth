@@ -1,23 +1,14 @@
-mod app;
-mod http;
-mod keys;
-mod provider;
-mod store;
-mod util;
-
-#[cfg(test)]
-mod tests;
-
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread;
 
-use app::{App, Service};
-use keys::Signer;
-use provider::{Oidc, Provider};
-use store::Store;
+use auth::app::{App, Service};
+use auth::keys::Signer;
+use auth::provider::{Oidc, Provider};
+use auth::store::Store;
+use auth::{http, util};
 
 const USAGE: &str = "\
 authd: OAuth 2.1 sign-in server for MCP connectors
