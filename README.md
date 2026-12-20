@@ -114,13 +114,13 @@ Repository settings, written to the slot's `env` file and `services.json`
 | `AUTH_ISSUER` | variable | the public https URL, e.g. `https://auth.example.org` |
 | `AUTH_SERVICES_JSON` | variable | the services file, as in `services.example.json`, with public resource URLs |
 | `AUTH_GOOGLE_CLIENT_ID`, `AUTH_GOOGLE_CLIENT_SECRET` | secrets | the Google client (Web application), redirect URI `<issuer>/callback/google` |
-| `AUTH_ADMIN_EMAILS` | secret | bootstrap admins |
 
 Admin commands run on the host against the live database:
 
 ```sh
+sudo -u authd /opt/authd/current/admin user add you@example.com     # the first admin too
+sudo -u authd /opt/authd/current/admin grant you@example.com voiceapi admin
 sudo -u authd /opt/authd/current/admin users
-sudo -u authd /opt/authd/current/admin grant friend@example.com voiceapi reader
 ```
 
 ## Using auth::check in a service

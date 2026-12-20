@@ -1,8 +1,8 @@
 #!/bin/sh
 # The admin CLI against the live database, run on the host as the service
 # account, e.g.:
-#   sudo -u authd /opt/authd/current/admin users
-#   sudo -u authd /opt/authd/current/admin grant friend@example.com voiceapi reader
+#   sudo -u authd /opt/authd/current/admin user add you@example.com
+#   sudo -u authd /opt/authd/current/admin grant you@example.com voiceapi admin
 set -eu
 . "$(dirname "$(readlink -f "$0")")/env"
 exec "$release/authd" "$@"

@@ -40,7 +40,7 @@ jobs:
         run: src/deploy/build "$RELEASE"
 
       # Settings from the repository: the issuer and the services are variables,
-      # the provider client and the bootstrap admins are secrets. Readable by the
+      # the provider client is a secret. Readable by the
       # service through the slot's setgid group, by nobody else.
       - name: Write settings
         env:
@@ -48,20 +48,19 @@ jobs:
           SERVICES: ${{ vars.AUTH_SERVICES_JSON }}
           GOOGLE_CLIENT_ID: ${{ secrets.AUTH_GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.AUTH_GOOGLE_CLIENT_SECRET }}
-          ADMIN_EMAILS: ${{ secrets.AUTH_ADMIN_EMAILS }}
         run: |
           for v in ISSUER SERVICES GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET; do
             eval "test -n \"\$$v\"" || { echo "missing repository setting for $v (see README, Deploy)"; exit 1; }
           done
-          case "$ISSUER$GOOGLE_CLIENT_ID$GOOGLE_CLIENT_SECRET$ADMIN_EMAILS" in
+          case "$ISSUER$GOOGLE_CLIENT_ID$GOOGLE_CLIENT_SECRET" in
             *"'"*) echo "settings must not contain a single quote"; exit 1 ;;
           esac
           umask 027
           printf '%s\n' "$SERVICES" > "$SLOT/services.json.new"
           python3 -c 'import json,sys; s=json.load(open(sys.argv[1]))["services"]; assert s and all(x["name"] and x["resource"] and x["roles"] for x in s)' "$SLOT/services.json.new" \
             || { echo "AUTH_SERVICES_JSON is not a valid services file"; exit 1; }
-          printf "AUTH_ISSUER='%s'\nAUTH_GOOGLE_CLIENT_ID='%s'\nAUTH_GOOGLE_CLIENT_SECRET='%s'\nAUTH_ADMIN_EMAILS='%s'\n" \
-            "$ISSUER" "$GOOGLE_CLIENT_ID" "$GOOGLE_CLIENT_SECRET" "$ADMIN_EMAILS" > "$SLOT/env.new"
+          printf "AUTH_ISSUER='%s'\nAUTH_GOOGLE_CLIENT_ID='%s'\nAUTH_GOOGLE_CLIENT_SECRET='%s'\n" \
+            "$ISSUER" "$GOOGLE_CLIENT_ID" "$GOOGLE_CLIENT_SECRET" > "$SLOT/env.new"
           mv "$SLOT/services.json.new" "$SLOT/services.json"
           mv "$SLOT/env.new" "$SLOT/env"
 
