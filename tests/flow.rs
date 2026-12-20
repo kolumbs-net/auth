@@ -55,11 +55,22 @@ fn identity(sub: &str, email: &str) -> Identity {
     }
 }
 
-fn app(admins: &[&str]) -> App {
-    app_with(admins, Arc::new(Mutex::new(identity("1", "boss@example.com"))))
+fn app() -> App {
+    app_with(Arc::new(Mutex::new(identity("1", "boss@example.com"))))
 }
 
-fn app_with(admins: &[&str], who: Arc<Mutex<Identity>>) -> App {
+/// An app where an admin already added boss@example.com with the most powerful
+/// role on every service, as `authd user add` and `authd grant` do.
+fn app_with_admin() -> App {
+    let app = app();
+    let boss = app.store.add_user("boss@example.com").unwrap();
+    for s in &app.services {
+        app.store.grant(boss.id, &s.name, s.admin_role()).unwrap();
+    }
+    app
+}
+
+fn app_with(who: Arc<Mutex<Identity>>) -> App {
     App {
         issuer: ISSUER.into(),
         store: Store::open_in_memory().unwrap(),
@@ -79,7 +90,6 @@ fn app_with(admins: &[&str], who: Arc<Mutex<Identity>>) -> App {
                 label: None,
             },
         ],
-        admin_emails: admins.iter().map(|s| s.to_string()).collect(),
     }
 }
 
@@ -196,7 +206,7 @@ fn verifier(app: &App) -> Verifier {
 
 #[test]
 fn metadata_names_every_endpoint() {
-    let app = app(&[]);
+    let app = app();
     let m = body(&get(&app, "/.well-known/oauth-authorization-server", None));
     assert_eq!(m["issuer"], ISSUER);
     assert_eq!(m["token_endpoint"], format!("{ISSUER}/token"));
@@ -205,8 +215,8 @@ fn metadata_names_every_endpoint() {
 }
 
 #[test]
-fn full_flow_for_a_bootstrap_admin() {
-    let app = app(&["boss@example.com"]);
+fn full_flow_for_an_admin() {
+    let app = app_with_admin();
     let client = register(&app);
     let back = sign_in(&app, &client, RESOURCE);
     assert_eq!(back.status, 302);
@@ -247,7 +257,7 @@ fn full_flow_for_a_bootstrap_admin() {
 #[test]
 fn strangers_and_ungranted_users_are_refused() {
     let who = Arc::new(Mutex::new(identity("9", "stranger@example.com")));
-    let app = app_with(&[], who.clone());
+    let app = app_with(who.clone());
     let client = register(&app);
     let r = sign_in(&app, &client, RESOURCE);
     assert_eq!(r.status, 403);
@@ -269,7 +279,7 @@ fn strangers_and_ungranted_users_are_refused() {
 
 #[test]
 fn wrong_pkce_and_wrong_client_fail() {
-    let app = app(&["boss@example.com"]);
+    let app = app_with_admin();
     let client = register(&app);
     let intruder = register(&app);
     let code = location_params(&sign_in(&app, &client, RESOURCE))["code"].clone();
@@ -292,7 +302,7 @@ fn wrong_pkce_and_wrong_client_fail() {
 
 #[test]
 fn authorize_rejects_bad_requests_safely() {
-    let app = app(&[]);
+    let app = app();
     let client = register(&app);
     // Unknown client and unregistered redirect: an error page, no redirect.
     let r = get(&app, "/authorize?client_id=nope&response_type=code", None);
@@ -317,7 +327,7 @@ fn authorize_rejects_bad_requests_safely() {
 
 #[test]
 fn callback_needs_the_same_browser() {
-    let app = app(&["boss@example.com"]);
+    let app = app_with_admin();
     let client = register(&app);
     let auth = get(
         &app,
@@ -342,7 +352,7 @@ fn callback_needs_the_same_browser() {
 
 #[test]
 fn registration_rules() {
-    let app = app(&[]);
+    let app = app();
     let r = post(&app, "/register", "application/json", r#"{"redirect_uris":["http://evil.example/cb"]}"#);
     assert_eq!(body(&r)["error"], "invalid_redirect_uri");
     let r = post(&app, "/register", "application/json", r#"{"redirect_uris":[]}"#);
@@ -372,7 +382,7 @@ fn registration_rules() {
 
 #[test]
 fn a_replayed_code_ends_what_its_first_use_started() {
-    let app = app(&["boss@example.com"]);
+    let app = app_with_admin();
     let client = register(&app);
     let code = location_params(&sign_in(&app, &client, RESOURCE))["code"].clone();
     let first = body(&exchange(&app, &client, &code));
@@ -393,7 +403,7 @@ fn a_replayed_code_ends_what_its_first_use_started() {
 
 #[test]
 fn a_planted_browser_cookie_is_replaced() {
-    let app = app(&[]);
+    let app = app();
     let client = register(&app);
     let planted = "planted-by-someone-else-0123456789-abcdefghijklmnop";
     let auth = get(

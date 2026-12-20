@@ -31,7 +31,6 @@ environment:
   AUTH_DB             SQLite path (default ./authd.db)
   AUTH_KEY_FILE       signing key, created on first start (default ./authd.key)
   AUTH_SERVICES       services file, JSON (default ./services.json)
-  AUTH_ADMIN_EMAILS   comma-separated; their first sign-in gets the admin role everywhere
   AUTH_GOOGLE_CLIENT_ID, AUTH_GOOGLE_CLIENT_SECRET   Google OAuth client (Web application)
 ";
 
@@ -169,19 +168,12 @@ fn serve() -> Result<(), String> {
     if providers.is_empty() {
         return Err("no sign-in provider configured (AUTH_GOOGLE_CLIENT_ID/SECRET)".into());
     }
-    let admin_emails = var("AUTH_ADMIN_EMAILS")
-        .unwrap_or_default()
-        .split(',')
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty())
-        .collect();
     let app = Arc::new(App {
         issuer,
         store: open_store()?,
         signer,
         providers,
         services,
-        admin_emails,
     });
     let server = Arc::new(tiny_http::Server::http(&addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?);
 

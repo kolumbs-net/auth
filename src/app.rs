@@ -51,7 +51,6 @@ pub struct App {
     pub signer: Signer,
     pub providers: Vec<Box<dyn Provider>>,
     pub services: Vec<Service>,
-    pub admin_emails: Vec<String>,
 }
 
 fn norm(url: &str) -> &str {
@@ -418,9 +417,8 @@ impl App {
     }
 
     /// Map a signed-in identity to a local user. A known identity is its user.
-    /// An unknown one is bound to the user an admin added for its email, or,
-    /// for an address in `admin_emails`, to a new user with the admin role on
-    /// every service. Anyone else is refused and not recorded.
+    /// An unknown one is bound to the user an admin added for its email. Anyone
+    /// else is refused and not recorded.
     pub fn authorize_user(&self, id: &Identity) -> Result<User, String> {
         if let Some(user) = self.store.user_by_identity(&id.issuer, &id.subject)? {
             return Ok(user);
@@ -432,13 +430,6 @@ impl App {
                         "{} is already linked to another account at {}.",
                         id.email, id.issuer
                     ));
-                }
-                user
-            }
-            None if self.admin_emails.iter().any(|a| a.eq_ignore_ascii_case(&id.email)) => {
-                let user = self.store.add_user(&id.email)?;
-                for s in &self.services {
-                    self.store.grant(user.id, &s.name, s.admin_role())?;
                 }
                 user
             }

@@ -52,9 +52,9 @@ connectors, Claude Code) and other MCP clients work without setup:
 - A provider account is linked to a user by its stable subject id on first
   sign-in, so a changed email keeps the account and a different account
   claiming the same email cannot take it over.
-- Unknown people are refused and not recorded. `AUTH_ADMIN_EMAILS` bootstraps
-  the first admin: their first sign-in creates the user with the most
-  powerful role on every service.
+- Unknown people are refused and not recorded. Users and their roles are
+  added with the admin commands on the host, including the first admin; the
+  user's first sign-in then links the provider account to that user.
 - Each service lists its roles from least to most powerful. The token carries
   the user's role; the service decides what each role may do.
 
@@ -83,15 +83,16 @@ stays valid until it expires (up to an hour).
 | `AUTH_DB` | SQLite path (created 0600) | `./authd.db` |
 | `AUTH_KEY_FILE` | Ed25519 signing key, created on first start (0600) | `./authd.key` |
 | `AUTH_SERVICES` | services file (see `services.example.json`) | `./services.json` |
-| `AUTH_ADMIN_EMAILS` | comma-separated bootstrap admins | — |
 | `AUTH_GOOGLE_CLIENT_ID`, `AUTH_GOOGLE_CLIENT_SECRET` | Google OAuth client, type **Web application**, redirect URI `<issuer>/callback/google` | — |
 
 ## Run locally
 
 ```sh
 cp services.example.json services.json
+cargo run --release --bin authd -- user add you@example.com
+cargo run --release --bin authd -- grant you@example.com voiceapi admin
 export AUTH_GOOGLE_CLIENT_ID=… AUTH_GOOGLE_CLIENT_SECRET=…
-AUTH_ADMIN_EMAILS=you@example.com cargo run --release --bin authd
+cargo run --release --bin authd
 ```
 
 Register `http://localhost:9600/callback/google` as a redirect URI of the
