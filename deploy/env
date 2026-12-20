@@ -1,0 +1,17 @@
+# Sourced by start and admin: the slot's settings, then authd's environment.
+# The slot provides AUTHD_PORT and (for the service) STATE_DIRECTORY; the deploy
+# pipeline writes the env file and services.json beside the releases.
+release=$(dirname "$(readlink -f "$0")")
+slot=$release/../..
+
+if [ -r "$slot/env" ]; then
+    set -a
+    . "$slot/env"
+    set +a
+fi
+
+state=${STATE_DIRECTORY:-/var/lib/authd}
+export AUTH_ADDR="127.0.0.1:${AUTHD_PORT:?AUTHD_PORT is not set}"
+export AUTH_DB="$state/authd.db"
+export AUTH_KEY_FILE="$state/authd.key"
+export AUTH_SERVICES="$slot/services.json"
