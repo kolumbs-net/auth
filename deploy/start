@@ -3,4 +3,5 @@
 # host name over https in front of it.
 set -eu
 . "$(dirname "$(readlink -f "$0")")/env"
+export AUTH_ADDR="127.0.0.1:${AUTHD_PORT:?AUTHD_PORT is not set}"
 exec "$release/authd"
