@@ -11,7 +11,6 @@ if [ -r "$slot/env" ]; then
 fi
 
 state=${STATE_DIRECTORY:-/var/lib/authd}
-export AUTH_ADDR="127.0.0.1:${AUTHD_PORT:?AUTHD_PORT is not set}"
 export AUTH_DB="$state/authd.db"
 export AUTH_KEY_FILE="$state/authd.key"
 export AUTH_SERVICES="$slot/services.json"
