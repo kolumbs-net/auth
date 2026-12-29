@@ -52,6 +52,8 @@ fn identity(sub: &str, email: &str) -> Identity {
         issuer: "https://idp.example".into(),
         subject: sub.into(),
         email: email.into(),
+        given_name: Some("Anna".into()),
+        family_name: Some("Berzina".into()),
     }
 }
 
@@ -436,7 +438,52 @@ fn a_planted_browser_cookie_is_replaced() {
 fn a_removed_users_id_is_never_reused() {
     let store = Store::open_in_memory().unwrap();
     let first = store.add_user("first@example.com").unwrap();
-    assert!(store.remove_user("first@example.com").unwrap());
+    assert!(store.remove_user(first.id).unwrap());
     let second = store.add_user("second@example.com").unwrap();
     assert_ne!(first.id, second.id);
+    assert_ne!(first.uuid, second.uuid);
+}
+
+#[test]
+fn two_accounts_of_one_person_are_one_user() {
+    let who = Arc::new(Mutex::new(identity("1", "main@example.com")));
+    let app = app_with(who.clone());
+    let client = register(&app);
+    let user = app.store.add_user("main@example.com").unwrap();
+    app.store.grant(user.id, "svc", "reader").unwrap();
+    let claims = || {
+        let back = sign_in(&app, &client, RESOURCE);
+        assert_eq!(back.status, 302, "{}", String::from_utf8_lossy(&back.body));
+        let t = body(&exchange(&app, &client, &location_params(&back)["code"]));
+        verifier(&app).verify(t["access_token"].as_str().unwrap(), now()).unwrap()
+    };
+    let first = claims();
+    assert_eq!(first.sub, user.uuid);
+    assert_eq!(first.given_name.as_deref(), Some("Anna"));
+    assert_eq!(first.family_name.as_deref(), Some("Berzina"));
+
+    // Another account of theirs is a stranger until an admin adds its email,
+    // and that email is not passed on until they have signed in with it.
+    *who.lock().unwrap() = identity("2", "other@example.com");
+    assert_eq!(sign_in(&app, &client, RESOURCE).status, 403);
+    app.store.add_email(&user, "other@example.com").unwrap();
+    *who.lock().unwrap() = identity("1", "main@example.com");
+    assert_eq!(claims().emails, ["main@example.com"]);
+
+    *who.lock().unwrap() = identity("2", "other@example.com");
+    let second = claims();
+    assert_eq!(second.sub, first.sub);
+    assert_eq!(second.email, "main@example.com");
+    assert_eq!(second.emails, ["main@example.com", "other@example.com"]);
+
+    // A different account claiming either email cannot take the user over.
+    for email in ["main@example.com", "other@example.com"] {
+        *who.lock().unwrap() = identity("3", email);
+        assert_eq!(sign_in(&app, &client, RESOURCE).status, 403);
+    }
+
+    // Taken back, the second account no longer signs in.
+    app.store.remove_email("other@example.com").unwrap();
+    *who.lock().unwrap() = identity("2", "other@example.com");
+    assert_eq!(sign_in(&app, &client, RESOURCE).status, 403);
 }

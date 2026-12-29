@@ -53,6 +53,36 @@ pub struct App {
     pub services: Vec<Service>,
 }
 
+/// What an access token says: who the user is, and their role on the service.
+pub fn access_claims(
+    store: &Store,
+    issuer: &str,
+    user: &User,
+    service: &Service,
+    role: &str,
+    client_id: &str,
+    exp: i64,
+) -> Result<Value, String> {
+    let mut claims = json!({
+        "iss": issuer,
+        "sub": user.uuid,
+        "aud": service.resource,
+        "exp": exp,
+        "iat": now(),
+        "jti": random_token(),
+        "email": user.email,
+        "emails": store.confirmed_emails(user)?,
+        "role": role,
+        "client_id": client_id,
+    });
+    for (key, name) in [("given_name", &user.given_name), ("family_name", &user.family_name)] {
+        if let Some(name) = name {
+            claims[key] = name.as_str().into();
+        }
+    }
+    Ok(claims)
+}
+
 fn norm(url: &str) -> &str {
     url.trim_end_matches('/')
 }
@@ -417,31 +447,33 @@ impl App {
     }
 
     /// Map a signed-in identity to a local user. A known identity is its user.
-    /// An unknown one is bound to the user an admin added for its email. Anyone
+    /// An unknown one is bound to the user an admin added its email to. Anyone
     /// else is refused and not recorded.
     pub fn authorize_user(&self, id: &Identity) -> Result<User, String> {
-        if let Some(user) = self.store.user_by_identity(&id.issuer, &id.subject)? {
-            return Ok(user);
-        }
-        let user = match self.store.user_by_email(&id.email)? {
-            Some(user) => {
-                if self.store.user_has_identity(user.id, &id.issuer)? {
+        let user = match self.store.user_by_identity(&id.issuer, &id.subject)? {
+            Some(user) => user,
+            None => {
+                let Some(user) = self.store.user_by_email(&id.email)? else {
+                    return Err(format!(
+                        "{} is not a user here. Ask an admin to add you.",
+                        id.email
+                    ));
+                };
+                // A user may link several accounts, each through its own email;
+                // a second account claiming the same email is someone else.
+                if self.store.email_is_linked(&id.email, &id.issuer)? {
                     return Err(format!(
                         "{} is already linked to another account at {}.",
                         id.email, id.issuer
                     ));
                 }
+                self.store
+                    .bind_identity(user.id, &id.issuer, &id.subject, &id.email)?;
                 user
-            }
-            None => {
-                return Err(format!(
-                    "{} is not a user here. Ask an admin to add you.",
-                    id.email
-                ));
             }
         };
         self.store
-            .bind_identity(user.id, &id.issuer, &id.subject, &id.email)?;
+            .name_if_unnamed(user.id, id.given_name.as_deref(), id.family_name.as_deref())?;
         Ok(user)
     }
 
@@ -581,17 +613,10 @@ impl App {
             Err(e) => return Resp::oauth_error(500, "server_error", &e),
         };
         let t = now();
-        let access = self.signer.sign(&json!({
-            "iss": self.issuer,
-            "sub": user.id.to_string(),
-            "aud": service.resource,
-            "exp": t + ACCESS_TTL,
-            "iat": t,
-            "jti": random_token(),
-            "email": user.email,
-            "role": role,
-            "client_id": client.id,
-        }));
+        let access = match access_claims(&self.store, &self.issuer, &user, service, &role, &client.id, t + ACCESS_TTL) {
+            Ok(claims) => self.signer.sign(&claims),
+            Err(e) => return Resp::oauth_error(500, "server_error", &e),
+        };
         let refresh = random_token();
         let stored = Refresh {
             family: family.to_string(),

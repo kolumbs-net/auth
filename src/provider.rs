@@ -18,6 +18,8 @@ pub struct Identity {
     pub issuer: String,
     pub subject: String,
     pub email: String,
+    pub given_name: Option<String>,
+    pub family_name: Option<String>,
 }
 
 pub trait Provider: Send + Sync {
@@ -69,6 +71,8 @@ impl Oidc {
             email: Option<String>,
             #[serde(default)]
             email_verified: Value,
+            given_name: Option<String>,
+            family_name: Option<String>,
         }
         let payload = jwt.split('.').nth(1).ok_or("malformed ID token")?;
         let bytes = URL_SAFE_NO_PAD
@@ -103,6 +107,8 @@ impl Oidc {
             issuer: self.issuers[0].to_string(),
             subject: c.sub,
             email: email.to_lowercase(),
+            given_name: c.given_name,
+            family_name: c.family_name,
         })
     }
 }
@@ -123,7 +129,7 @@ impl Provider for Oidc {
                 ("client_id", &self.client_id),
                 ("redirect_uri", redirect_uri),
                 ("response_type", "code"),
-                ("scope", "openid email"),
+                ("scope", "openid email profile"),
                 ("state", state),
                 ("nonce", nonce),
                 ("prompt", "select_account"),
@@ -200,7 +206,9 @@ mod tests {
             "sub": "1234567890",
             "nonce": "n1",
             "email": "Someone@Example.com",
-            "email_verified": true
+            "email_verified": true,
+            "given_name": "Some",
+            "family_name": "One"
         })
     }
 
@@ -213,6 +221,8 @@ mod tests {
                 issuer: "https://accounts.google.com".into(),
                 subject: "1234567890".into(),
                 email: "someone@example.com".into(),
+                given_name: Some("Some".into()),
+                family_name: Some("One".into()),
             }
         );
     }
@@ -224,6 +234,14 @@ mod tests {
         c["aud"] = json!(["other", "client-1"]);
         let id = google().check_id_token(&jwt(c), "n1", 1000).unwrap();
         assert_eq!(id.issuer, "https://accounts.google.com");
+    }
+
+    #[test]
+    fn an_account_without_a_name_is_fine() {
+        let mut c = claims();
+        c.as_object_mut().unwrap().remove("family_name");
+        let id = google().check_id_token(&jwt(c), "n1", 1000).unwrap();
+        assert_eq!((id.given_name.as_deref(), id.family_name), (Some("Some"), None));
     }
 
     #[test]
