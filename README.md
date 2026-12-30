@@ -19,7 +19,7 @@ src/lib.rs        modules; server ones behind the `server` feature
 src/check.rs      token check for services
 src/app.rs        OAuth endpoints: metadata, register, authorize, callback, token, revoke
 src/provider.rs   outside identity providers (Google)
-src/store.rs      SQLite: users, identities, grants, clients, codes, refresh tokens
+src/store.rs      SQLite: users, emails, identities, grants, clients, codes, refresh tokens
 src/keys.rs       signing key and access tokens (EdDSA JWT)
 src/http.rs       requests and responses as values; tiny_http glue
 src/util.rs       randomness, hashing, PKCE, redirect URI rules
@@ -49,6 +49,13 @@ connectors, Claude Code) and other MCP clients work without setup:
 
 ## Users and roles
 
+- A user has a permanent random UUID, the token's `sub`. Services store what
+  belongs to a user under it, never under an email, which may change. The token
+  also carries the user's name (from the provider, at the first sign-in that
+  has one), main email (`email`) and every confirmed email (`emails`).
+- One person may sign in with several accounts: `authd email add` lets a user
+  also sign in with another email, and the first sign-in with it links that
+  account. Only then do services see the email as theirs.
 - A provider account is linked to a user by its stable subject id on first
   sign-in, so a changed email keeps the account and a different account
   claiming the same email cannot take it over.
@@ -61,6 +68,7 @@ connectors, Claude Code) and other MCP clients work without setup:
 ```sh
 authd user add friend@example.com
 authd grant friend@example.com voiceapi reader
+authd email add friend@example.com friend@work.example
 authd users
 authd ungrant friend@example.com voiceapi
 authd user remove friend@example.com

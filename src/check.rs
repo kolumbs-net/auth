@@ -27,11 +27,22 @@ pub const LEEWAY: i64 = 60;
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Claims {
     pub iss: String,
+    /// The user's permanent id, a random UUID. Store what belongs to a user
+    /// under this, never under an email.
     pub sub: String,
     pub aud: String,
     pub exp: i64,
     pub iat: i64,
+    /// The user's main email.
     pub email: String,
+    /// Every email confirmed as the user's, the main one first. Empty in
+    /// tokens from an authd that did not send it.
+    #[serde(default)]
+    pub emails: Vec<String>,
+    #[serde(default)]
+    pub given_name: Option<String>,
+    #[serde(default)]
+    pub family_name: Option<String>,
     pub role: String,
     pub client_id: String,
 }

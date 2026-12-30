@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread;
 
-use auth::app::{App, Service};
+use auth::app::{App, Service, access_claims};
 use auth::keys::Signer;
 use auth::provider::{Oidc, Provider};
 use auth::store::Store;
@@ -15,9 +15,11 @@ authd: OAuth 2.1 sign-in server for MCP connectors
 
 usage:
   authd                                 run the server
-  authd users                           list users, their grants and providers
+  authd users                           list users: id, name, emails, grants, providers
   authd user add <email>                add a user (no access until granted)
   authd user remove <email>             remove a user and end their refresh tokens
+  authd email add <email> <new email>   let a user also sign in with another email
+  authd email remove <email>            take an email that is not the main one back
   authd grant <email> <service> <role>  give a user a role on a service
   authd ungrant <email> <service>       withdraw it
   authd services                        list configured services and roles
@@ -79,11 +81,13 @@ fn admin(args: &[String]) -> Result<(), String> {
     };
     match a.as_slice() {
         ["users"] => {
-            for (email, grants, providers) in store.list_users()? {
+            let or_dash = |l: Vec<String>| if l.is_empty() { "-".into() } else { l.join(" ") };
+            for r in store.list_users()? {
+                let name = [r.user.given_name, r.user.family_name].into_iter().flatten().collect();
+                let others = r.emails.into_iter().filter(|e| *e != r.user.email).collect();
                 println!(
-                    "{email}\tgrants: {}\tproviders: {}",
-                    if grants.is_empty() { "-".into() } else { grants.join(" ") },
-                    if providers.is_empty() { "-".into() } else { providers.join(" ") },
+                    "{}\tid: {}\tname: {}\tother emails: {}\tgrants: {}\tproviders: {}",
+                    r.user.email, r.user.uuid, or_dash(name), or_dash(others), or_dash(r.grants), or_dash(r.providers),
                 );
             }
         }
@@ -99,8 +103,17 @@ fn admin(args: &[String]) -> Result<(), String> {
         ["user", "remove", email] => {
             let u = user(email)?;
             store.revoke_user(u.id)?;
-            store.remove_user(email)?;
+            store.remove_user(u.id)?;
             println!("removed {} (access tokens already issued stay valid up to an hour)", u.email);
+        }
+        ["email", "add", email, new] => {
+            let u = user(email)?;
+            store.add_email(&u, new)?;
+            println!("{} can also sign in with {new}", u.email);
+        }
+        ["email", "remove", email] => {
+            let u = store.remove_email(email)?;
+            println!("{} can no longer sign in with {email} (access tokens already issued stay valid up to an hour)", u.email);
         }
         ["grant", email, svc, role] => {
             let s = service(svc)?;
@@ -122,21 +135,9 @@ fn admin(args: &[String]) -> Result<(), String> {
                 .role(u.id, &s.name)?
                 .ok_or_else(|| format!("{} has no access to {}; grant it first", u.email, s.name))?;
             let signer = Signer::load_or_create(&PathBuf::from(var_or("AUTH_KEY_FILE", "./authd.key")))?;
-            let t = util::now();
-            println!(
-                "{}",
-                signer.sign(&serde_json::json!({
-                    "iss": issuer(),
-                    "sub": u.id.to_string(),
-                    "aud": s.resource,
-                    "exp": t + days * 86400,
-                    "iat": t,
-                    "jti": util::random_token(),
-                    "email": u.email,
-                    "role": role,
-                    "client_id": "authd-cli",
-                }))
-            );
+            let exp = util::now() + days * 86400;
+            let claims = access_claims(&store, &issuer(), &u, s, &role, "authd-cli", exp)?;
+            println!("{}", signer.sign(&claims));
             eprintln!("{} as {role} on {}, valid {days} days", u.email, s.name);
         }
         ["ungrant", email, svc] => {
